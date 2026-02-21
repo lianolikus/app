@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from media_downloader_telethon import download_and_attach, MediaResult
 from telethon import TelegramClient, events
+from telethon.errors import ApiIdInvalidError
 from telethon.tl.types import (
     Channel,
     Chat,
@@ -72,6 +73,12 @@ from telethon.tl.types import (
     PeerUser,
     User,
 )
+
+from concurrent.futures import ThreadPoolExecutor
+from geo2 import extract_and_geocode, configure, GeoResult
+
+
+_geo_executor = ThreadPoolExecutor(max_workers=2)
 
 try:
     from dotenv import load_dotenv
@@ -124,6 +131,25 @@ RE_PHONE   = re.compile(r"\+?[(]?[0-9]{1,4}[)]?[-\s./0-9]{6,15}")
 RE_HASHTAG = re.compile(r"#[A-Za-zА-Яа-яёЁІіЇїЄєҐґ0-9_]+")
 RE_MENTION = re.compile(r"@[A-Za-z0-9_]{3,}")
 
+def _geo_to_html(geo: GeoResult) -> str:
+        """Format GeoResult as an HTML block for Telegram."""
+        #if not geo.parsed or geo.parsed.confidence < 0.3:
+        if not geo.parsed:
+            return ""
+
+        lines = ["\n<b>📍 Address detected:</b>"]
+        lines.append(f"<code>{html.escape(geo.parsed.to_display_string())}</code>")
+
+        if geo.geocoded:
+            maps_url = f"https://www.google.com/maps?q={geo.latitude},{geo.longitude}"
+            lines.append(f'<a href="{maps_url}">🗺 Open on map</a>  '
+                        f'<code>{geo.latitude:.5f}, {geo.longitude:.5f}</code>')
+        else:
+            lines.append("<i>⚠️ Geocoding failed</i>")
+
+        lines.append(f"<i>Method: {geo.method} | Confidence: {geo.parsed.confidence:.0%}</i>")
+
+        return "\n".join(lines)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Data model
@@ -189,6 +215,8 @@ class ParsedPost:
     public_link: str = ""
 
     # ──────────────────────────────────────────────────────────────────────
+
+
     def to_html(self) -> str:
         sec: list[str] = []
         sec.append(f"<b>📨 New Parsed Message </b>\n")
@@ -233,15 +261,15 @@ class ParsedPost:
 
 
         # entities
-        sec += _render_list("🔗 URLs",       self.urls,               limit=12)
-        sec += _render_tags("#️⃣ Hashtags",   self.hashtags)
-        sec += _render_tags("👤 Mentions",    self.mentions)
-        sec += _render_list("✉️ Emails",     self.emails)
+        #sec += _render_list("🔗 URLs",       self.urls,               limit=12)
+        #sec += _render_tags("#️⃣ Hashtags",   self.hashtags)
+        #sec += _render_tags("👤 Mentions",    self.mentions)
+        #sec += _render_list("✉️ Emails",     self.emails)
         # sec += _render_list("📞 Phones",     self.phones)
-        sec += _render_list("🅱️ Bold",       self.bold_texts,          limit=8, trim=100)
-        sec += _render_list("🔤 Italic",     self.italic_texts,        limit=8, trim=100)
-        sec += _render_list("⎁ Underline",   self.underline_texts,     limit=6, trim=100)
-        sec += _render_list("🪧 Strike",     self.strikethrough_texts,  limit=6, trim=100)
+        #sec += _render_list("🅱️ Bold",       self.bold_texts,          limit=8, trim=100)
+        #sec += _render_list("🔤 Italic",     self.italic_texts,        limit=8, trim=100)
+        #sec += _render_list("⎁ Underline",   self.underline_texts,     limit=6, trim=100)
+        #sec += _render_list("🪧 Strike",     self.strikethrough_texts,  limit=6, trim=100)
         sec += _render_code("💻 Code",       self.code_fragments,       limit=5)
         sec += _render_list("🫣 Spoiler",    self.spoiler_texts,        limit=5, trim=80)
 
@@ -275,12 +303,12 @@ def _esc(t: str) -> str:
     return html.escape(str(t))
 
 
-def _fmt_size(b: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if b < 1024:
-            return f"{b:.1f} {unit}"
-        b /= 1024  # type: ignore[assignment]
-    return f"{b:.1f} TB"
+#def _fmt_size(b: int) -> str:
+#    for unit in ("B", "KB", "MB", "GB"):
+#        if b < 1024:
+#            return f"{b:.1f} {unit}"
+#        b /= 1024  # type: ignore[assignment]
+#    return f"{b:.1f} TB"
 
 
 def _render_list(label: str, items: list[str], *, limit: int = 10, trim: int = 0) -> list[str]:
@@ -481,25 +509,25 @@ async def _resolve_forward(message) -> tuple[str, str | None]:
     return (name, fwd_date)
 
 
-def _get_reactions(message) -> str:
-    """Summarise reactions as a compact string."""
-    results = getattr(message, "reactions", None)
-    if not results:
-        return ""
-    reaction_list = getattr(results, "results", None)
-    if not reaction_list:
-        return ""
+#def _get_reactions(message) -> str:
+#    """Summarise reactions as a compact string."""
+#    results = getattr(message, "reactions", None)
+#    if not results:
+#        return ""
+#    reaction_list = getattr(results, "results", None)
+#    if not reaction_list:
+#        return ""
 
-    parts: list[str] = []
-    for r in reaction_list:
-        emoticon = ""
-        reaction = getattr(r, "reaction", None)
-        if reaction:
-            emoticon = getattr(reaction, "emoticon", "") or ""
-        count = getattr(r, "count", 0)
-        if emoticon:
-            parts.append(f"{emoticon}×{count}")
-    return "  ".join(parts)
+#    parts: list[str] = []
+#    for r in reaction_list:
+#        emoticon = ""
+#        reaction = getattr(r, "reaction", None)
+#        if reaction:
+#            emoticon = getattr(reaction, "emoticon", "") or ""
+#        count = getattr(r, "count", 0)
+#        if emoticon:
+#            parts.append(f"{emoticon}×{count}")
+#    return "  ".join(parts)
 
 
 async def parse_message(message) -> ParsedPost:
@@ -558,7 +586,7 @@ async def parse_message(message) -> ParsedPost:
     # # # Reactions
     # reactions = _get_reactions(message)
 
-    
+
     return ParsedPost(
         chat_type        = chat_type,
         chat_title       = chat_title,
@@ -591,11 +619,10 @@ async def parse_message(message) -> ParsedPost:
         webpage_url      = webpage_url,
         forwarded_from   = fn,
         forward_date     = fd,
-        reply_to_message_id = 
+        reply_to_message_id =
             message.reply_to.reply_to_msg_id
             if message.reply_to else None,
         grouped_id       = message.grouped_id,
-        reactions_summary = _get_reactions(message),
         views            = message.views,
         forwards         = message.forwards,
     )
@@ -620,11 +647,46 @@ def save_json(post: ParsedPost) -> None:
 # Client & event handler
 # ═══════════════════════════════════════════════════════════════════════════
 
-client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
+client: TelegramClient | None = None
 
 
-@client.on(events.NewMessage(chats=WATCH_CHATS or None))
-async def on_new_message(event: events.NewMessage.Event) -> None:
+async def init_client() -> bool:
+    """Initialize Telegram client with validation."""
+    global client
+
+    if not API_ID or API_ID == 0:
+        logger.error(
+            "❌  API_ID not set!\n"
+            "   1. Go to https://my.telegram.org\n"
+            "   2. Log in with your phone number\n"
+            "   3. Go to 'API Development Tools'\n"
+            "   4. Create an Application\n"
+            "   5. Copy API_ID to .env file\n"
+            "   Set: API_ID=your_id"
+        )
+        return False
+
+    if not API_HASH:
+        logger.error(
+            "❌  API_HASH not set!\n"
+            "   1. Go to https://my.telegram.org\n"
+            "   2. Log in with your phone number\n"
+            "   3. Go to 'API Development Tools'\n"
+            "   4. Create an Application\n"
+            "   5. Copy API_HASH to .env file\n"
+            "   Set: API_HASH=your_hash"
+        )
+        return False
+
+    try:
+        client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
+        return True
+    except Exception as e:
+        logger.error(f"❌  Failed to initialize Telegram client: {e}")
+        return False
+
+
+async def on_new_message_handler(event: events.NewMessage.Event) -> None:
     """Fires on every new message in monitored chats."""
 
     message = event.message
@@ -642,6 +704,24 @@ async def on_new_message(event: events.NewMessage.Event) -> None:
         logger.error("Parse failed for msg #%s: %s", message.id, exc)
         return
 
+    geo_html = ""
+    if parsed.raw_text.strip():
+        try:
+            loop = asyncio.get_running_loop()
+            geo: GeoResult = await loop.run_in_executor(
+                _geo_executor,
+                extract_and_geocode,
+                parsed.raw_text,
+            )
+            geo_html = _geo_to_html(geo)
+            if geo_html:
+                logger.info("    ├─ 📍 geo: %s  (%.0f%%)",
+                            geo.parsed.to_display_string() if geo.parsed else "—",
+                            (geo.parsed.confidence * 100) if geo.parsed else 0)
+        except Exception as exc:
+            logger.warning("Geo extraction failed: %s", exc)
+
+
     logger.info(
         "    ├─ [%s] «%s»  text=%d  urls=%d  tags=%d",
         parsed.chat_type,
@@ -652,36 +732,40 @@ async def on_new_message(event: events.NewMessage.Event) -> None:
     )
 
     # Send summary to log chat
-    if LOG_CHAT:
-        target: int | str
-        try:
-            target = int(LOG_CHAT)
-        except ValueError:
-            target = LOG_CHAT
+    try:
+        if len(parsed.urls) < 1:
+            if LOG_CHAT:
+                target: int | str
+                try:
+                    target = int(LOG_CHAT)
+                except ValueError:
+                    target = LOG_CHAT
 
-        if message.media:
-            result: MediaResult = await download_and_attach(
-                client, message, parsed.to_html(), target,
-            )
-            # Update parsed post with download info
-            parsed.downloaded_path = result.file_path or ""
-            parsed.download_method = result.method
-            parsed.public_link = result.public_link
-            logger.info(
-                "    └─ media: %s  method=%s  path=%s",
-                result.media_type, result.method, result.file_path or "—",
-            )
-        else:
-            # No media — just send the text summary
-            try:
-                await client.send_message(
-                    target, parsed.to_html(),
-                    parse_mode="html", link_preview=False,
-                )
-            except Exception as exc:
-                logger.error("Send failed: %s", exc)
-    else:
-        print(parsed.to_html())
+                if message.media:
+                    result: MediaResult = await download_and_attach(
+            client, message, parsed.to_html() + geo_html, target,  # ← add geo_html
+        )
+                    # Update parsed post with download info
+                    parsed.downloaded_path = result.file_path or ""
+                    parsed.download_method = result.method
+                    parsed.public_link = result.public_link
+                    logger.info(
+                        "    └─ media: %s  method=%s  path=%s",
+                        result.media_type, result.method, result.file_path or "—",
+                    )
+                else:
+                    # No media — just send the text summary
+                    try:
+                        await client.send_message(
+            target, parsed.to_html() + geo_html,  # ← add geo_html
+            parse_mode="html", link_preview=False,
+        )
+                    except Exception as exc:
+                        logger.error("Send failed: %s", exc)
+            else:
+                print(parsed.to_html() + geo_html)
+    except Exception as exc:
+        logger.error("Failed to send log message: %s", exc)
 
     save_json(parsed)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -689,8 +773,12 @@ async def on_new_message(event: events.NewMessage.Event) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 async def main() -> None:
-    if not API_ID or not API_HASH:
-        logger.error("❌  Set API_ID and API_HASH (from https://my.telegram.org)")
+    global client
+    configure()
+
+    # Initialize client with validation
+    if not await init_client():
+        logger.error("❌  Cannot proceed without valid API_ID and API_HASH")
         return
 
     logger.info(
@@ -705,7 +793,38 @@ async def main() -> None:
         JSON_LOG_PATH or "(off)",
     )
 
-    await client.start(phone=PHONE or None)
+    # Register event handler
+    client.on(events.NewMessage(chats=WATCH_CHATS or None))(on_new_message_handler)
+
+    try:
+        await client.start(phone=PHONE or None)
+    except ApiIdInvalidError as e:
+        logger.error(
+            "\n❌  INVALID API CREDENTIALS\n"
+            "\n   Your API_ID/API_HASH combination is invalid or expired."
+            "\n\n📝  HOW TO FIX:"
+            "\n   1. Go to https://my.telegram.org/apps"
+            "\n   2. Log in with your Telegram phone number"
+            "\n   3. Click 'API Development Tools'"
+            "\n   4. Delete the old application (if exists)"
+            "\n   5. Create a NEW application:"
+            "\n      - App title: Parser"
+            "\n      - Short name: parser"
+            "\n      - Click 'Create'"
+            "\n   6. Copy the new api_id and api_hash"
+            "\n   7. Update your .env file with NEW values:"
+            "\n      API_ID=<new_id>"
+            "\n      API_HASH=<new_hash>"
+            "\n   8. Delete old session:"
+            "\n      rm -f userbot_parser.session userbot_parser.session-journal"
+            "\n   9. Run this script again"
+            "\n"
+        )
+        return
+    except Exception as e:
+        logger.error(f"❌  Login failed: {e}")
+        return
+
     me = await client.get_me()
     logger.info("✅  Logged in as %s (id=%s)", me.first_name, me.id)
 
